@@ -92,10 +92,11 @@ packages:
   - unzip # needed to install AWS CLI v2's official installer bundle --
           # found missing 2026-08-18 setting up a clasm-launched
           # restore-test instance (caltechdata-restore-test)
+# Only docker is created here. staff and www-data already exist on Ubuntu, so
+# listing them only made cloud-init warn ("Skipping creation of existing group")
+# and finish as "degraded done"; the adduser lines below still add ubuntu to both.
 groups:
   - docker
-  - staff
-  - www-data
 runcmd:
   - adduser ubuntu docker
   - adduser ubuntu staff
