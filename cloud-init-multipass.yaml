@@ -569,9 +569,21 @@ write_files:
       INVENIO_BROKER_URL=amqp://guest:guest@localhost:5672/
       INVENIO_CELERY_BROKER_URL=amqp://guest:guest@localhost:5672/
       INVENIO_SEARCH_HOSTS=["localhost:9200"]
-      INVENIO_DATACITE_ENABLED=false
+      INVENIO_MAIL_SUPPRESS_SEND=True
+      INVENIO_DATACITE_ENABLED=True
+      INVENIO_DATACITE_TEST_MODE=True
       EOT
       chmod 600 .env
+      # A development VM must never send mail or register a DOI. Invenio parses
+      # INVENIO_* values as Python literals, so lowercase false is a truthy string
+      # (DataCite would stay ON) and False makes every record with a DataCite DOI
+      # return a 500. What works without a DataCite account: DataCite enabled, test
+      # mode on, no password, and both API hosts pointed at loopback so a publish
+      # cannot reach DataCite. clmpm checks all of this before loading production
+      # data (clasm DR-0207 pre-flights).
+      for h in api.datacite.org api.test.datacite.org; do
+        grep -qE "^127\.0\.0\.1[[:space:]]+([^#]*[[:space:]])?${h}([[:space:]]|$)" /etc/hosts || echo "127.0.0.1 ${h} # no DataCite registration from a development VM" | sudo tee -a /etc/hosts >/dev/null
+      done
       echo "NOTE: S3/production file-storage endpoint config for restored"
       echo "file objects is a separate decision, deliberately left unset"
       echo "here -- add INVENIO_S3_* / FILES_REST_STORAGE_FACTORY overrides"
