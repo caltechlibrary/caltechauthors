@@ -102,6 +102,12 @@ runcmd:
   - adduser ubuntu staff
   - adduser ubuntu www-data
   - /usr/local/bin/install_rdm_toolchain.bash
+  # Not "enable --now": the unit is ordered after cloud-init, and this runs inside
+  # cloud-init's final stage. Run the script directly for this boot; the unit
+  # keeps it true on every later boot.
+  - /usr/local/bin/block_datacite_hosts.bash
+  - systemctl daemon-reload
+  - systemctl enable rdm-block-datacite.service
 snap:
   commands:
     - snap install --classic certbot
@@ -191,6 +197,43 @@ write_files:
     path: /usr/local/bin/install_rdm_toolchain.bash
     owner: 'root:root'
     permissions: '0775'
+  - content: |
+      #!/bin/bash
+      # Keeps DataCite's two API hosts pointed at loopback on a development VM, so a
+      # publish here can never register a DOI at DataCite. Idempotent: it adds a
+      # line only for a host that is not already mapped to a loopback address.
+      # A one-time edit of /etc/hosts is not enough: Multipass/cloud-init rewrite
+      # that file at boot (found on the first rehearsal VM, 2026-11-18, when the
+      # lines were gone after a stop and start), so rdm-block-datacite.service
+      # runs this at every boot, after cloud-init and before the RDM services.
+      # clmpm's pre-flight (clasm DR-0207) checks the same thing before a restore.
+      # HOSTS_FILE exists so the script can be tested against a copy.
+      set -eu
+      H="${HOSTS_FILE:-/etc/hosts}"
+      for h in api.datacite.org api.test.datacite.org; do
+        if ! awk -v h="$h" '{ sub(/#.*/, "") } ($1 == "127.0.0.1" || $1 == "0.0.0.0" || $1 == "::1") { for (i = 2; i <= NF; i++) if ($i == h) found = 1 } END { exit !found }' "$H"; then
+          printf '127.0.0.1 %s # no DataCite registration from a development VM\n' "$h" >> "$H"
+        fi
+      done
+    path: /usr/local/bin/block_datacite_hosts.bash
+    owner: 'root:root'
+    permissions: '0755'
+  - content: |
+      [Unit]
+      Description=Keep DataCite's API hosts at loopback on this development VM
+      After=cloud-init.service
+      Before=rdm.service rdm_rest.service rdm_celery.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/block_datacite_hosts.bash
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+    path: /etc/systemd/system/rdm-block-datacite.service
+    owner: 'root:root'
+    permissions: '0644'
   - content: |
       #!/bin/bash
       # ExecStartPre readiness gate for the rdm/rdm_rest/rdm_celery systemd
@@ -581,10 +624,10 @@ write_files:
       # return a 500. What works without a DataCite account: DataCite enabled, test
       # mode on, no password, and both API hosts pointed at loopback so a publish
       # cannot reach DataCite. clmpm checks all of this before loading production
-      # data (clasm DR-0207 pre-flights).
-      for h in api.datacite.org api.test.datacite.org; do
-        grep -qE "^127\.0\.0\.1[[:space:]]+([^#]*[[:space:]])?${h}([[:space:]]|$)" /etc/hosts || echo "127.0.0.1 ${h} # no DataCite registration from a development VM" | sudo tee -a /etc/hosts >/dev/null
-      done
+      # data (clasm DR-0207 pre-flights). The hosts part is block_datacite_hosts.bash,
+      # run here and again at every boot by rdm-block-datacite.service, because
+      # /etc/hosts is rewritten at boot.
+      sudo /usr/local/bin/block_datacite_hosts.bash
       echo "NOTE: S3/production file-storage endpoint config for restored"
       echo "file objects is a separate decision, deliberately left unset"
       echo "here -- add INVENIO_S3_* / FILES_REST_STORAGE_FACTORY overrides"
