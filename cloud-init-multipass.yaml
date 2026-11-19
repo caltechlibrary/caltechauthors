@@ -108,6 +108,7 @@ runcmd:
   - /usr/local/bin/block_datacite_hosts.bash
   - systemctl daemon-reload
   - systemctl enable rdm-block-datacite.service
+  - systemctl enable rdm-trusted-hosts.service
 snap:
   commands:
     - snap install --classic certbot
@@ -232,6 +233,59 @@ write_files:
       [Install]
       WantedBy=multi-user.target
     path: /etc/systemd/system/rdm-block-datacite.service
+    owner: 'root:root'
+    permissions: '0644'
+  - content: |
+      #!/bin/bash
+      # Keeps INVENIO_TRUSTED_HOSTS in the app's .env equal to this VM's current
+      # addresses. invenio.cfg trusts only localhost, 127.0.0.1, 0.0.0.0 and the
+      # production name, so opening a Multipass VM by its IP gets "400 Bad Request",
+      # and Multipass hands out a new address whenever it likes. This rewrites the
+      # setting at every boot (rdm-trusted-hosts.service, before the RDM services
+      # start) and once from setup_caltechauthors.bash after it writes the .env.
+      # It keeps the host check on, so the VM still refuses a Host it does not know.
+      # Does nothing until the .env exists. ENV_FILE, TRUSTED_ADDRS and HOST_NAME
+      # exist so the script can be tested away from a VM.
+      set -eu
+      ENV_FILE="${ENV_FILE:-/Sites/caltechauthors/.env}"
+      [ -f "$ENV_FILE" ] || exit 0
+      HOST_NAME="${HOST_NAME:-$(hostname)}"
+      ADDRS="${TRUSTED_ADDRS-$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(docker|br-|veth)/ { split($4, a, "/"); print a[1] }')}"
+      LIST=""
+      for h in 0.0.0.0 localhost 127.0.0.1 authors.library.caltech.edu "$HOST_NAME" "$HOST_NAME.local" $ADDRS; do
+        # a name or an address only: nothing that could break out of the quoted list
+        case "$h" in *[!A-Za-z0-9.-]*|"") continue ;; esac
+        case ",$LIST," in *",\"$h\","*) continue ;; esac
+        LIST="${LIST:+$LIST,}\"$h\""
+      done
+      LINE="INVENIO_TRUSTED_HOSTS=[$LIST]"
+      if [ "$(grep -c '^INVENIO_TRUSTED_HOSTS=' "$ENV_FILE" || true)" = 1 ] && grep -qxF "$LINE" "$ENV_FILE"; then
+        exit 0
+      fi
+      umask 077
+      TMP="$(mktemp "$ENV_FILE.XXXXXX")"
+      grep -v '^INVENIO_TRUSTED_HOSTS=' "$ENV_FILE" > "$TMP" || true
+      printf '%s\n' "$LINE" >> "$TMP"
+      cat "$TMP" > "$ENV_FILE"
+      rm -f "$TMP"
+    path: /usr/local/bin/set_trusted_hosts.bash
+    owner: 'root:root'
+    permissions: '0755'
+  - content: |
+      [Unit]
+      Description=Keep the RDM app's trusted hosts equal to this VM's current addresses
+      Wants=network-online.target
+      After=cloud-init.service network-online.target
+      Before=rdm.service rdm_rest.service rdm_celery.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/set_trusted_hosts.bash
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+    path: /etc/systemd/system/rdm-trusted-hosts.service
     owner: 'root:root'
     permissions: '0644'
   - content: |
@@ -628,6 +682,9 @@ write_files:
       # run here and again at every boot by rdm-block-datacite.service, because
       # /etc/hosts is rewritten at boot.
       sudo /usr/local/bin/block_datacite_hosts.bash
+      # Same for the trusted hosts: the .env was just written, and the address Multipass
+      # gave this VM can change, so rdm-trusted-hosts.service refreshes it at every boot.
+      sudo /usr/local/bin/set_trusted_hosts.bash
       echo "NOTE: S3/production file-storage endpoint config for restored"
       echo "file objects is a separate decision, deliberately left unset"
       echo "here -- add INVENIO_S3_* / FILES_REST_STORAGE_FACTORY overrides"
